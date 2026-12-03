@@ -250,10 +250,13 @@ const daysIn = ym => { const [y, m] = ym.split("-").map(Number); return new Date
 const fmt = n => Math.round(n).toLocaleString("ru-RU");
 const short = n => n >= 1e6 ? (n / 1e6).toFixed(2).replace(/\.?0+$/, "").replace(".", ",") + " млн" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(Math.round(n));
 const usd = n => "$" + (Math.round(n * 100) / 100).toLocaleString("en-US");
-const orig = t => t.cur === "USD" ? usd(t.orig) : fmt(t.amount);
+const tg = n => fmt(n) + " ₸";
+const orig = t => t.cur === "USD" ? usd(t.orig) : t.cur === "KZT" ? tg(t.orig) : fmt(t.amount);
+const inputOf = (x, uzs) => x.cur === "USD" ? "$" + x.orig : x.cur === "KZT" ? fmt(x.orig) + " тг" : fmt(uzs);
+const toUzs = x => x.cur === "USD" ? x.orig * state.rate : x.cur === "KZT" ? x.orig * (state.kzt || 26) : x.orig;
 
 /* ───────── state ───────── */
-const DEFAULTS = { rate: 12029, budgets: [], subs: [], incomes: [], debts: [], customExp: [], customInc: [], learned: {} };
+const DEFAULTS = { rate: 12029, kzt: 26.4, rateDate: "", budgets: [], subs: [], incomes: [], debts: [], customExp: [], customInc: [], learned: {} };
 let state = JSON.parse(JSON.stringify(DEFAULTS));
 let months = {};                    // "2026-12" -> [tx]
 const ui = { tab: "home", listYm: ymOf(new Date()), statYm: ymOf(new Date()) };
@@ -294,8 +297,28 @@ async function flush(key){
 function busy(key){ const p = pending[key]; return p && (p.dirty || p.writing); }
 function showBanner(text){ const b = $("banner"); b.textContent = text; b.hidden = !text; }
 
+/* курс ЦБ Узбекистана: при запуске и раз в 2 часа, если есть интернет */
+async function fetchRates(force){
+  const today = todayStr();
+  if (!force && state.rateDate === today) return;
+  try {
+    const r = await fetch("https://cbu.uz/ru/arkhiv-kursov-valyut/json/", { cache: "no-store" });
+    const list = await r.json();
+    let changed = false;
+    for (const c of list){
+      const v = parseFloat(String(c.Rate).replace(",", ".")) / (parseFloat(c.Nominal) || 1);
+      if (c.Ccy === "USD" && v > 1000){ state.rate = Math.round(v * 100) / 100; changed = true; }
+      if (c.Ccy === "KZT" && v > 1 && v < 1000){ state.kzt = Math.round(v * 100) / 100; changed = true; }
+    }
+    if (changed){ state.rateDate = today; save("state"); render(); }
+  } catch (e) {}
+}
+setInterval(() => fetchRates(true), 2 * 3600 * 1000);
+addEventListener("online", () => fetchRates(false));
+
 async function initStore(){
   loadLocal(); render();
+  fetchRates(false);
   if (window.SUMMA_APP){ mode = "local"; return; }        // installed app (APK / PWA): data lives on the phone
   const use = window.claude && window.claude.use ? window.claude.use.bind(window.claude) : null;
   if (!use){ mode = "local"; showBanner("Открыто вне claude.ai: записи хранятся только в этом браузере."); return; }
@@ -334,7 +357,7 @@ const expCats = () => [...new Set([...BASE_EXP, ...(state.customExp || []), "П�
 const incCats = () => [...new Set([...BASE_INC, ...(state.customInc || []), "Прочий доход"])];
 const isIncCat = c => incCats().includes(c);
 const DICT = {
-  "Продукты": ["продукт","korzinka","корзинк","makro","макро","havas","хавас","magnum","магнум","baraka","bazar","базар","рынок","бозор","хлеб","нон","non","молок","сут","кефир","сыр","яйц","мяс","гушт","go'sht","курица","овощ","фрукт","картош","лук","помидор","огур","магазин","супермаркет","вода","сок","чипс","шоколад","сладост","конфет","печень","snickers","сникерс","кола","cola","pepsi","пепси","fanta","фанта","энергетик","flash","red bull","чай пачк","сахар","масло","рис","мука","макарон","barni","барни"],
+  "Продукты": ["продукт","кока","coca","колбас","сосиск","sprite","спрайт","напит","korzinka","корзинк","makro","макро","havas","хавас","magnum","магнум","baraka","bazar","базар","рынок","бозор","хлеб","нон","non","молок","сут","кефир","сыр","яйц","мяс","гушт","go'sht","курица","овощ","фрукт","картош","лук","помидор","огур","магазин","супермаркет","вода","сок","чипс","шоколад","сладост","конфет","печень","snickers","сникерс","кола","cola","pepsi","пепси","fanta","фанта","энергетик","flash","red bull","чай пачк","сахар","масло","рис","мука","макарон","barni","барни"],
   "Кафе": ["кафе","cafe","кофе","coffee","капучино","латте","плов","ош ","osh","шаурм","лаваш","бургер","burger","kfc","кфс","evos","эвос","oqtepa","октепа","maxway","максвей","pizza","пицц","ресторан","обед","ужин","завтрак","чайхан","самса","сомса","донер","хот-дог","хотдог","суши","роллы","starbucks","фастфуд","fast food","manti","манты","лагман","шашлык","кабоб","kabob","мороженое","десерт"],
   "Транспорт": ["такси","taxi","yandex go","яндекс","mytaxi","uklon","метро","автобус","маршрут","бензин","заправк","метан","пропан","газ машин","парковк","мойк","поезд","afrosiyob","самолёт","самолет","авиабилет","электричк","проезд","каршеринг","самокат"],
   "Дом и связь": ["интернет","свет","электричеств","коммунал","газ за","за газ","вода за","аренд","квартир","связь","баланс телефон","мобильн","uzmobile","beeline","билайн","ucell","юселл","mobiuz","мобиуз","humans","uzonline","turon","мебель","посуд","бытов","ремонт","хозтовар","порошок","шампунь"],
@@ -368,7 +391,7 @@ function guess(title){
   return null;
 }
 function learn(title, cat){ const t = norm(title); if (t){ state.learned = state.learned || {}; state.learned[t] = cat; } }
-const AMOUNT = /(\$\s*)?(\d{1,3}(?:[  ]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)\s*(тысяч[аи]?|тыс\.?|млн|mln|к|k|т(?![а-яё])|м(?![а-яё])|m(?![a-z])|\$|usd|долл[а-я]*|сум[а-я]*|sum|so'm|сўм)?/gi;
+const AMOUNT = /(\$\s*)?(\d{1,3}(?:[  ]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)\s*(тенге|теңге|тг|₸|kzt|тысяч[аи]?|тыс\.?|млн|mln|к|k|т(?![а-яё])|м(?![а-яё])|m(?![a-z])|\$|usd|долл[а-я]*|сум[а-я]*|sum|so'm|сўм)?/gi;
 function parseOne(part){
   let s = part.trim(); const p = { cur: "UZS", income: false, yesterday: false };
   if (s.startsWith("+")){ p.income = true; s = s.slice(1).trim(); }
@@ -379,7 +402,9 @@ function parseOne(part){
   if (!(v > 0)) return null;
   const unit = (best[3] || "").toLowerCase();
   const isUsd = !!best[1] || unit === "$" || unit === "usd" || unit.startsWith("долл");
+  const isKzt = unit === "тенге" || unit === "теңге" || unit === "тг" || unit === "₸" || unit === "kzt";
   if (isUsd){ p.cur = "USD"; p.orig = v; p.amount = v * state.rate; }
+  else if (isKzt){ p.cur = "KZT"; p.orig = v; p.amount = Math.round(v * (state.kzt || 26)); }
   else {
     let mult;
     if (unit.startsWith("тыс") || unit === "к" || unit === "k" || unit === "т") mult = 1000;
@@ -420,12 +445,12 @@ function nextDate(day, last){
   if (d < today0() || last === curYm()){ const n = new Date(); const y = n.getFullYear(), m = n.getMonth() + 1; d = new Date(y, m, Math.min(day, new Date(y, m + 1, 0).getDate())); }
   return d;
 }
-const subUzs = s => s.cur === "USD" ? s.orig * state.rate : s.orig;
+const subUzs = s => toUzs(s);
 const expectedIncome = () => state.incomes.filter(i => i.lastGot !== curYm()).reduce((a, i) => a + subUzs(i), 0);
 const plannedIncome = () => state.incomes.reduce((a, i) => a + subUzs(i), 0);
 const daysTo = d => Math.round((d - today0()) / 864e5);
 const whenText = d => { const k = daysTo(d); return k === 0 ? "сегодня" : k === 1 ? "завтра" : k < 7 && k > 0 ? "через " + k + " дн." : dayTitle(d); };
-const priceText = s => s.cur === "USD" ? usd(s.orig) : fmt(s.orig) + " сум";
+const priceText = s => s.cur === "USD" ? usd(s.orig) : s.cur === "KZT" ? tg(s.orig) : fmt(s.orig) + " сум";
 
 /* ───────── toast ───────── */
 let toastTimer;
@@ -510,7 +535,7 @@ function renderPreview(){
   if (!items.length) return;
   box.append(h("span", { class: "tiny muted", text: "Понял так:" }));
   for (const p of items){
-    box.append(h("span", { class: "chip" }, p.title + " → " + p.cat + " · " + (p.income ? "+" : "") + (p.cur === "USD" ? usd(p.orig) : fmt(p.amount) + " сум") + (p.yesterday ? " · вчера" : "")));
+    box.append(h("span", { class: "chip" }, p.title + " → " + p.cat + " · " + (p.income ? "+" : "") + (p.cur === "UZS" ? fmt(p.amount) + " сум" : orig(p)) + (p.yesterday ? " · вчера" : "")));
   }
 }
 function renderQuick(){
@@ -552,7 +577,7 @@ function renderAsks(){
         h("button", { class: "btn ghost sm", text: "Не платил", onclick: () => { s.lastPaid = curYm(); s.snooze = null; save("state"); render(); } }))));
   });
   state.incomes.filter(i => isDue(i.day, i.lastGot) && canAsk(i)).forEach(i => {
-    const amt = h("input", { class: "field", value: i.cur === "USD" ? "$" + i.orig : fmt(i.orig), "aria-label": "Сколько пришло", style: "margin-top:10px" });
+    const amt = h("input", { class: "field", value: inputOf(i, i.orig), "aria-label": "Сколько пришло", style: "margin-top:10px" });
     box.append(h("div", { class: "card ask" },
       h("div", { class: "q", text: i.name + ": пришла?" }),
       h("div", { class: "small muted", text: (daysTo(dueDate(i.day)) === 0 ? "Сегодня" : dayTitle(dueDate(i.day))) + " день выплаты. Сумму можно поправить." }),
@@ -649,18 +674,18 @@ function editTx(t){
   const local = d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes());
   sheet(t.income ? "Доход" : "Трата", body => {
     title = field(body, "Название", t.title);
-    amount = field(body, "Сумма", t.cur === "USD" ? "$" + t.orig : fmt(t.amount), "например 25 или $10");
+    amount = field(body, "Сумма", inputOf(t, t.amount), "например 25, $10 или 500 тг");
     when = field(body, "Когда", local, "", { type: "datetime-local" });
     cat = picker(body, "Категория", t.income ? incCats() : expCats(), t.cat);
   }, () => {
     if (!title.value.trim()) return "Напиши название.";
     const p = parseAmount(amount.value); if (!p) return "Не понял сумму. Пример: 25 (это 25 000 сум) или $10.";
     const nt = new Date(when.value); if (isNaN(nt)) return "Укажи дату.";
-    const rate = t.cur === "USD" && t.orig > 0 ? t.amount / t.orig : state.rate;
+    const rate = (t.cur === p.cur && t.orig > 0 && t.cur !== "UZS") ? t.amount / t.orig : (p.cur === "KZT" ? (state.kzt || 26) : state.rate);
     const oldYm = ymOf(new Date(t.t));
     const changedCat = cat.value !== t.cat;
     removeTx(t);
-    Object.assign(t, { title: title.value.trim(), cur: p.cur, orig: p.orig, amount: p.cur === "USD" ? p.orig * rate : p.amount, t: nt.getTime(), cat: cat.value });
+    Object.assign(t, { title: title.value.trim(), cur: p.cur, orig: p.orig, amount: p.cur !== "UZS" ? Math.round(p.orig * rate) : p.amount, t: nt.getTime(), cat: cat.value });
     if (changedCat){ t.src = "вручную"; learn(t.title, t.cat); save("state"); }
     addTx(t); if (oldYm !== ymOf(nt)) save(oldYm);
     return null;
@@ -774,7 +799,7 @@ function incomeForm(i){
   sheet(i ? i.name : "Доход", body => {
     if (!i) toggle(body, "Как часто", ["Каждый месяц", "Один раз"], 0, k => { monthly = k === 0; dayWrap.hidden = !monthly; });
     name = field(body, "Название", i ? i.name : "Зарплата", "Зарплата или Фриланс");
-    amount = field(body, "Сколько", i ? (i.cur === "USD" ? "$" + i.orig : fmt(i.orig)) : "", "например 7 млн или $800");
+    amount = field(body, "Сколько", i ? inputOf(i, i.orig) : "", "например 7 млн или $800");
     var dayWrap = h("div"); body.append(dayWrap);
     day = field(dayWrap, "Какого числа приходит", i ? i.day : 5, "1–31", { type: "number", min: 1, max: 31, inputmode: "numeric" });
     cat = picker(body, "Категория", incCats(), i ? i.cat : "Зарплата");
@@ -793,7 +818,7 @@ function subForm(s){
   let name, amount, day, remind, cat;
   sheet(s ? s.name : "Регулярный платёж", body => {
     name = field(body, "Название", s ? s.name : "", "например Spotify");
-    amount = field(body, "Сумма", s ? (s.cur === "USD" ? "$" + s.orig : fmt(s.orig)) : "", "120 или $5.99");
+    amount = field(body, "Сумма", s ? inputOf(s, s.orig) : "", "120 или $5.99");
     day = field(body, "Какого числа платить", s ? s.day : new Date().getDate(), "1–31", { type: "number", min: 1, max: 31, inputmode: "numeric" });
     remind = field(body, "Показать заранее, за дней", s && s.remind != null ? s.remind : 2, "0–10", { type: "number", min: 0, max: 10, inputmode: "numeric" });
     cat = picker(body, "Категория", expCats(), s ? s.cat || "Подписки" : "Подписки");
@@ -812,7 +837,7 @@ function debtForm(d){
   sheet(d ? d.person : "Новый долг", body => {
     toggle(body, "Кто кому", ["Мне должны", "Я должен"], iOwe ? 1 : 0, k => iOwe = k === 1);
     person = field(body, "Кто", d ? d.person : "", "например Алишер");
-    amount = field(body, "Сколько", d ? (d.cur === "USD" ? "$" + d.orig : fmt(d.orig)) : "", "500 или $100");
+    amount = field(body, "Сколько", d ? inputOf(d, d.orig) : "", "500 или $100");
     due = field(body, "Вернуть до (необязательно)", d ? d.due || "" : "", "", { type: "date" });
     note = field(body, "Заметка (необязательно)", d ? d.note || "" : "", "за что, где договорились");
     if (d) body.append(h("button", { class: "add", type: "button", style: "margin-top:14px", text: d.iOwe ? "Я вернул — закрыть" : "Мне вернули — закрыть",
@@ -834,7 +859,7 @@ function settings(){
     body.append(h("p", { class: "small muted", text: where }));
     const rate = field(body, "Курс доллара, сум за $1", fmt(state.rate), "например 12 029", { inputmode: "decimal" });
     rate.addEventListener("change", () => { const v = parseFloat(rate.value.replace(/[\s ]/g, "").replace(",", ".")); if (v > 100){ state.rate = v; save("state"); toast("Курс сохранён"); } });
-    body.append(h("p", { class: "hint", text: "Курс ЦБ телефонная версия сама не загружает — поправьте здесь, если он сильно изменился." }));
+    body.append(h("p", { class: "hint", text: "Курс ЦБ Узбекистана обновляется сам, когда есть интернет: 1 $ = " + fmt(state.rate) + " сум, 1 ₸ = " + (state.kzt || 26).toFixed(2).replace(".", ",") + " сум" + (state.rateDate ? " (на " + state.rateDate.split("-").reverse().join(".") + ")" : "") + ". Можно поправить вручную." }));
 
     body.append(h("label", { text: "Свои категории" }));
     const list = h("div", { class: "chips" }); body.append(list);
