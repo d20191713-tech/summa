@@ -274,6 +274,7 @@ function loadLocal(){
 }
 function save(key){                 // key: "state" or a month "2026-12"
   cacheLocal();
+  ghSoon();
   if (mode !== "cloud") return;
   const p = pending[key] || (pending[key] = { dirty: false, writing: false });
   p.dirty = true;
@@ -318,6 +319,7 @@ addEventListener("online", () => fetchRates(false));
 
 async function initStore(){
   loadLocal(); render();
+  ghStart();
   fetchRates(false);
   if (window.SUMMA_APP){ mode = "local"; return; }        // installed app (APK / PWA): data lives on the phone
   const use = window.claude && window.claude.use ? window.claude.use.bind(window.claude) : null;
@@ -850,13 +852,235 @@ function debtForm(d){
   }, d ? { onDelete: () => { state.debts = state.debts.filter(x => x !== d); save("state"); }, noFocus: true } : null);
 }
 
+/* ───────── sync through the user's own GitHub: a secret gist with one encrypted file.
+   Same format and merge as Summa on the PC (src\Summa\Sync.cs): PBKDF2-SHA256 → AES-256-CBC + HMAC-SHA256,
+   and a three-way merge per record against what the gist looked like after this device's last sync. ───────── */
+const GH = { file: "summa-sync.enc", desc: "Summa sync (зашифровано)", iter: 200000, page: "https://github.com/settings/tokens/new?scopes=gist&description=Summa%20sync" };
+const GH_COLS = ["tx", "subs", "incomes", "debts", "jars", "budgets", "learned"], GH_SCAL = ["rate", "kzt", "rateDate", "customExp", "customInc"];
+function ghDefaults(){ return { token: "", pass: "", gist: "", last: "", error: "", on: false }; }
+var gh = (() => { try { return Object.assign(ghDefaults(), JSON.parse(localStorage.getItem("summa.gh") || "{}")); } catch (e) { return ghDefaults(); } })();
+var ghBusy = false, ghApplying = false, ghTimer = null, ghLastRun = 0, ghStarted = false;   // var: save() may run before this line
+function ghSave(){ try { localStorage.setItem("summa.gh", JSON.stringify(gh)); } catch (e) {} }
+const ghR = (x, n) => { const f = Math.pow(10, n); return Math.round((+x || 0) * f) / f; };
+const ghEmpty = () => { const c = {}; GH_COLS.forEach(k => c[k] = {}); return { c, s: {} }; };
+
+/* the shared form: the same field names as on the PC */
+function ghCanonOf(st, ms){
+  const d = ghEmpty(), c = d.c;
+  ["subs", "incomes", "debts", "jars"].forEach(k => (st[k] || []).forEach(x => { if (x && !x.id) x.id = uid8(); }));
+  Object.values(ms).flat().forEach(t => { if (t && t.id) c.tx[t.id] = { id: t.id, t: Math.round(+t.t), title: t.title || "", cat: t.cat || "", amount: ghR(t.amount, 2), orig: ghR(t.orig != null ? t.orig : t.amount, 4), cur: t.cur || "UZS", income: !!t.income, src: t.src || "" }; });
+  (st.subs || []).forEach(s => c.subs[s.id] = { id: s.id, name: s.name || "", cat: s.cat || "", orig: ghR(s.orig, 4), cur: s.cur || "UZS", day: +s.day || 0, lastPaid: s.lastPaid || null, remind: s.remind == null || s.remind === "" ? null : +s.remind, snooze: s.snooze || null });
+  (st.incomes || []).forEach(i => c.incomes[i.id] = { id: i.id, name: i.name || "", cat: i.cat || "", orig: ghR(i.orig, 4), cur: i.cur || "UZS", day: +i.day || 0, lastGot: i.lastGot || null, snooze: i.snooze || null });
+  (st.debts || []).forEach(x => c.debts[x.id] = { id: x.id, person: x.person || "", note: x.note || "", orig: ghR(x.orig, 4), cur: x.cur || "UZS", iOwe: !!x.iOwe, due: x.due || null, closed: !!x.closed, created: Math.round(+x.created || 0) });
+  (st.jars || []).forEach(j => c.jars[j.id] = { id: j.id, name: j.name || "", target: ghR(j.target, 2), saved: ghR(j.saved, 2), deadline: j.deadline || null });
+  (st.budgets || []).forEach(b => { if (b && b.cat) c.budgets[b.cat] = { cat: b.cat, limit: ghR(b.limit, 2) }; });
+  Object.keys(st.learned || {}).forEach(k => c.learned[k] = String(st.learned[k]));
+  d.s = { rate: ghR(st.rate, 4), kzt: ghR(st.kzt, 4), rateDate: st.rateDate || "", customExp: (st.customExp || []).map(String), customInc: (st.customInc || []).map(String) };
+  return d;
+}
+function ghApplyTo(doc, cur){
+  const st = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), JSON.parse(JSON.stringify(cur || {})));
+  const by = k => { const m = {}; (st[k] || []).forEach(x => { if (x && x.id) m[x.id] = x; }); return m; };
+  const vals = k => Object.values((doc.c || {})[k] || {});
+  ["subs", "incomes", "debts"].forEach(k => { const old = by(k); st[k] = vals(k).map(o => Object.assign({}, old[o.id] || {}, o)); });
+  st.jars = vals("jars").map(o => Object.assign({}, o));
+  st.budgets = vals("budgets").map(o => ({ cat: o.cat, limit: +o.limit || 0 }));
+  st.learned = Object.assign({}, (doc.c || {}).learned || {});
+  const s = doc.s || {};
+  if (+s.rate > 100) st.rate = +s.rate;
+  if (+s.kzt > 0) st.kzt = +s.kzt;
+  if ("rateDate" in s) st.rateDate = s.rateDate || "";
+  if (Array.isArray(s.customExp)) st.customExp = s.customExp.map(String);
+  if (Array.isArray(s.customInc)) st.customInc = s.customInc.map(String);
+  const ms = {};
+  vals("tx").sort((a, b) => a.t - b.t).forEach(o => { const ym = ymOf(new Date(+o.t)); (ms[ym] = ms[ym] || []).push({ id: o.id, t: +o.t, title: o.title || "", cat: o.cat || "", amount: +o.amount || 0, orig: +o.orig || 0, cur: o.cur || "UZS", income: !!o.income, src: o.src || "" }); });
+  return { st, ms };
+}
+const ghNormalize = doc => { const r = ghApplyTo(doc, {}); return ghCanonOf(r.st, r.ms); };
+function ghJson(d){
+  const c = {}; GH_COLS.forEach(k => { const o = {}; Object.keys(d.c[k] || {}).sort().forEach(id => o[id] = d.c[k][id]); c[k] = o; });
+  const s = {}; GH_SCAL.forEach(k => { if (d.s && k in d.s) s[k] = d.s[k]; });
+  return JSON.stringify({ v: 1, c, s });
+}
+function ghParse(json){ const o = JSON.parse(json || "{}"), d = ghEmpty(); GH_COLS.forEach(k => Object.assign(d.c[k], (o.c || {})[k] || {})); d.s = Object.assign({}, o.s || {}); return d; }
+
+/* not changed here since the last sync → theirs wins (deletions too); changed only here → ours; changed on both → ours */
+function ghMerge(b, l, r){
+  const m = ghEmpty(), H = o => o === undefined ? null : JSON.stringify(o);
+  GH_COLS.forEach(col => {
+    const keys = new Set([...Object.keys(b.c[col] || {}), ...Object.keys(l.c[col] || {}), ...Object.keys(r.c[col] || {})]);
+    keys.forEach(k => {
+      const bo = (b.c[col] || {})[k], lo = (l.c[col] || {})[k], ro = (r.c[col] || {})[k];
+      const hb = H(bo), hl = H(lo), hr = H(ro);
+      const pick = hl === hb ? ro : hr === hb ? lo : (lo !== undefined ? lo : ro);
+      if (pick !== undefined) m.c[col][k] = pick;
+    });
+  });
+  GH_SCAL.forEach(k => {
+    const bo = (b.s || {})[k], lo = (l.s || {})[k], ro = (r.s || {})[k];
+    let pick;
+    if (bo === undefined && ro !== undefined) pick = Array.isArray(lo) && Array.isArray(ro) ? [...new Set([...ro, ...lo].map(String))] : ro;   // first sync here: the shared copy wins, lists joined
+    else pick = H(lo) === H(bo) ? (ro !== undefined ? ro : lo) : lo;
+    if (pick !== undefined) m.s[k] = pick;
+  });
+  return m;
+}
+
+/* encryption */
+const ghEnc = new TextEncoder(), ghDec = new TextDecoder();
+function ghB64(u8){ let s = ""; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
+const ghUnb64 = s => Uint8Array.from(atob(s), ch => ch.charCodeAt(0));
+let ghKeyCache = { id: "" };
+async function ghKeys(pass, salt, iter){
+  const id = ghB64(salt) + "|" + iter + "|" + pass;
+  if (ghKeyCache.id === id) return ghKeyCache;
+  const base = await crypto.subtle.importKey("raw", ghEnc.encode(pass), "PBKDF2", false, ["deriveBits"]);
+  const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations: iter }, base, 512));
+  const enc = await crypto.subtle.importKey("raw", bits.slice(0, 32), { name: "AES-CBC" }, false, ["encrypt", "decrypt"]);
+  const mac = await crypto.subtle.importKey("raw", bits.slice(32), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+  return ghKeyCache = { id, enc, mac };
+}
+const ghJoin = (a, b) => { const x = new Uint8Array(a.length + b.length); x.set(a); x.set(b, a.length); return x; };
+async function ghEncrypt(plain, salt){
+  const k = await ghKeys(gh.pass, salt, GH.iter), iv = crypto.getRandomValues(new Uint8Array(16));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-CBC", iv }, k.enc, ghEnc.encode(plain)));
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", k.mac, ghJoin(iv, ct)));
+  return JSON.stringify({ app: "summa", v: 1, kdf: "pbkdf2-sha256", iter: GH.iter, salt: ghB64(salt), iv: ghB64(iv), ct: ghB64(ct), mac: ghB64(mac) });
+}
+async function ghDecrypt(o){
+  const salt = ghUnb64(o.salt), iv = ghUnb64(o.iv), ct = ghUnb64(o.ct), mac = ghUnb64(o.mac);
+  const k = await ghKeys(gh.pass, salt, +o.iter);
+  if (!await crypto.subtle.verify("HMAC", k.mac, mac, ghJoin(iv, ct))) throw new Error("Неверный пароль синхронизации");
+  return ghDec.decode(await crypto.subtle.decrypt({ name: "AES-CBC", iv }, k.enc, ct));
+}
+
+/* GitHub */
+async function ghApi(method, path, body){
+  let r;
+  const headers = { "Authorization": "Bearer " + gh.token, "Accept": "application/vnd.github+json" };
+  if (body) headers["Content-Type"] = "application/json";
+  try { r = await fetch("https://api.github.com" + path, { method, headers, body: body ? JSON.stringify(body) : undefined, cache: "no-store" }); }
+  catch (e) { throw new Error("Нет связи с GitHub"); }
+  if (r.status === 401) throw new Error("GitHub не принял ключ доступа — создай новый");
+  if (r.status === 403 || r.status === 404) throw new Error("У ключа нет доступа к gist — при создании отметь «gist»");
+  if (!r.ok) throw new Error("GitHub ответил ошибкой " + r.status);
+  return r.status === 204 ? null : r.json();
+}
+async function ghFind(){
+  for (let page = 1; page <= 5; page++){
+    const list = await ghApi("GET", "/gists?per_page=100&page=" + page);
+    if (!list || !list.length) return null;
+    const g = list.find(x => x.files && x.files[GH.file]); if (g) return g.id;
+  }
+  return null;
+}
+async function ghRead(id){
+  const g = await ghApi("GET", "/gists/" + id);
+  const ver = g && g.history && g.history.length ? g.history[0].version : null;
+  const f = g && g.files ? g.files[GH.file] : null;
+  if (!f) return { ver, box: null };
+  if (f.truncated){ const r = await fetch(f.raw_url, { cache: "no-store" }); return { ver, box: await r.text() }; }
+  return { ver, box: f.content };
+}
+
+/* one full sync */
+async function ghSync(){
+  if (!gh.on || ghBusy || mode === "cloud") return null;
+  if (!window.crypto || !crypto.subtle){ gh.error = "Этот браузер не умеет шифровать — открой Summa по адресу https://"; ghSave(); return { error: gh.error }; }
+  ghBusy = true; ghLastRun = Date.now();
+  const res = { changed: false, added: 0, removed: 0, error: null };
+  try {
+    if (!gh.gist) gh.gist = (await ghFind()) || "";
+    let done = false;
+    for (let attempt = 0; attempt < 3 && !done; attempt++){
+      let ver = null, box = null;
+      if (gh.gist){ const g = await ghRead(gh.gist); ver = g.ver; box = g.box; }
+      let salt = null, remote = ghEmpty();
+      if (box){ const o = JSON.parse(box); if (o.app !== "summa") throw new Error("В gist лежит не файл Summa"); salt = ghUnb64(o.salt); remote = ghNormalize(JSON.parse(await ghDecrypt(o))); }
+      if (!salt) salt = crypto.getRandomValues(new Uint8Array(16));
+      let base; try { base = ghParse(localStorage.getItem("summa.ghbase")); } catch (e) { base = ghEmpty(); }
+      const snap = ghCanonOf(state, months), merged = ghMerge(base, snap, remote), mj = ghJson(merged);
+      if (mj !== ghJson(snap)){
+        res.changed = true;
+        res.added = Object.keys(merged.c.tx).filter(k => !(k in snap.c.tx)).length;
+        res.removed = Object.keys(snap.c.tx).filter(k => !(k in merged.c.tx)).length;
+      }
+      if (!box || mj !== ghJson(remote)){
+        if (gh.gist && ver){ const chk = await ghRead(gh.gist); if (chk.ver !== ver) continue; }   // another device wrote meanwhile: start over
+        const files = { [GH.file]: { content: await ghEncrypt(mj, salt) } };
+        if (!gh.gist){ const g = await ghApi("POST", "/gists", { description: GH.desc, public: false, files }); gh.gist = g.id; }
+        else await ghApi("PATCH", "/gists/" + gh.gist, { files });
+      }
+      if (res.changed){
+        const now = ghCanonOf(state, months), typed = ghJson(now) !== ghJson(snap);   // typed during the sync: kept, sent next time
+        const r = ghApplyTo(typed ? ghMerge(snap, now, merged) : merged, state);
+        ghApplying = true; state = r.st; months = r.ms; cacheLocal(); ghApplying = false;
+        render();
+        if (typed) ghSoon();
+      }
+      localStorage.setItem("summa.ghbase", mj);
+      gh.last = new Date().toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }); gh.error = "";
+      done = true;
+    }
+    if (!done) throw new Error("Другое устройство как раз синхронизируется — попробую позже");
+  } catch (e) { res.error = (e && e.message) || "ошибка"; gh.error = res.error; }
+  ghBusy = false; ghSave();
+  return res;
+}
+function ghSay(res, manual){
+  if (!res) return;
+  if (res.error){ if (manual) toast("Синхронизация: " + res.error); return; }
+  if (res.changed){ const p = []; if (res.added) p.push("новых записей " + res.added); if (res.removed) p.push("удалено " + res.removed); toast("Синхронизировано" + (p.length ? ": " + p.join(", ") : "")); }
+  else if (manual) toast("Всё уже синхронизировано");
+}
+function ghSoon(){ if (!gh || !gh.on || ghApplying || mode === "cloud") return; clearTimeout(ghTimer); ghTimer = setTimeout(() => ghSync().then(r => ghSay(r, false)), 3000); }
+function ghStart(){
+  if (!gh || !gh.on || ghStarted) return;
+  ghStarted = true;
+  setTimeout(() => ghSync().then(r => ghSay(r, false)), 700);
+  setInterval(() => { if (document.visibilityState === "visible") ghSync().then(r => ghSay(r, false)); }, 60000);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && Date.now() - ghLastRun > 15000) ghSync().then(r => ghSay(r, false)); });
+  addEventListener("online", () => ghSync().then(r => ghSay(r, false)));
+}
+function ghForm(){
+  let token, pass;
+  sheet("Синхронизация", (body, close) => {
+    body.append(h("p", { class: "small", text: "Записи, лимиты, подписки, долги и копилки одинаковые на телефоне, компьютере и других устройствах. Хранятся в скрытом gist на твоём GitHub, зашифрованные паролем синхронизации — без пароля их не прочитать даже GitHub." }));
+    if (gh.on){
+      body.append(h("p", { class: "small", style: "color:" + (gh.error ? "var(--warn,#f5a524)" : "var(--good,#2fd38a)"), text: gh.error ? "Последняя попытка: " + gh.error : "Включена" + (gh.last ? " · последняя синхронизация " + gh.last : "") }));
+      body.append(h("p", { class: "hint", text: "Идёт сама: после каждого изменения, раз в минуту, пока Summa открыта, и при открытии." }));
+      body.append(h("button", { class: "add", type: "button", style: "margin-top:12px", text: "Синхронизировать сейчас", onclick: () => { close(); toast("Синхронизирую…"); ghSync().then(r => ghSay(r, true)); } }));
+      body.append(h("button", { class: "btn", type: "button", style: "margin-top:10px", text: "Отключить на этом устройстве", onclick: () => { gh = ghDefaults(); ghSave(); localStorage.removeItem("summa.ghbase"); close(); toast("Синхронизация отключена. Записи на устройстве остались."); } }));
+      return;
+    }
+    body.append(h("label", { text: "1. Ключ доступа GitHub" }));
+    body.append(h("p", { class: "hint", text: "Нажми «Создать ключ», войди в GitHub. Галочка «gist» уже стоит. В «Expiration» выбери «No expiration», внизу «Generate token», скопируй ключ (ghp_…) и вставь сюда. Можно тот же ключ, что на компьютере." }));
+    body.append(h("button", { class: "btn", type: "button", text: "Создать ключ на GitHub", onclick: () => window.open(GH.page, "_blank") }));
+    token = field(body, "Ключ GitHub", "", "ghp_…", { autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
+    pass = field(body, "2. Пароль синхронизации — тот же, что на компьютере", "", "не короче 6 символов", { autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
+  }, gh.on ? null : () => {
+    const tk = token.value.trim(), pw = pass.value;
+    if (tk.length < 20 || /\s/.test(tk)) return "Вставь ключ GitHub целиком (ghp_…).";
+    if (pw.length < 6) return "Пароль синхронизации — не короче 6 символов.";
+    gh = Object.assign(ghDefaults(), { token: tk, pass: pw, on: true });
+    toast("Подключаю синхронизацию…");
+    ghSync().then(r => {
+      if (!r || r.error){ gh = ghDefaults(); ghSave(); toast("Не подключилось: " + (r ? r.error : "")); return; }
+      ghSave(); ghStart(); ghSay(r, false);
+      if (!r.changed) toast("Синхронизация включена");
+    });
+    return null;
+  }, gh.on ? null : { saveText: "Подключить", noFocus: true });
+}
+
 /* ───────── settings: rate, own categories, CSV in/out ───────── */
 function settings(){
   sheet("Настройки", (body, close) => {
     const where = mode === "cloud" ? "Записи хранятся в вашем личном хранилище на claude.ai — их видите только вы, с любого устройства, где вы вошли."
       : window.SUMMA_APP ? "Записи хранятся на этом телефоне. Раз в месяц делайте «Скачать все записи (CSV)» — это резервная копия; при удалении приложения данные пропадут."
       : "Сейчас записи хранятся только в этом браузере.";
-    body.append(h("p", { class: "small muted", text: where }));
+    body.append(h("p", { class: "small muted", text: gh.on && mode !== "cloud" ? "Записи синхронизируются через твой GitHub с компьютером и другими устройствами" + (gh.last ? " (последний раз " + gh.last + ")" : "") + "." : where }));
+    if (mode !== "cloud") body.append(h("button", { class: "add", type: "button", style: "margin:4px 0 10px", text: gh.on ? "Синхронизация: включена" : "Синхронизация с компьютером и другими устройствами", onclick: () => { close(); ghForm(); } }));
     const rate = field(body, "Курс доллара, сум за $1", fmt(state.rate), "например 12 029", { inputmode: "decimal" });
     rate.addEventListener("change", () => { const v = parseFloat(rate.value.replace(/[\s ]/g, "").replace(",", ".")); if (v > 100){ state.rate = v; save("state"); toast("Курс сохранён"); } });
     body.append(h("p", { class: "hint", text: "Курс ЦБ Узбекистана обновляется сам, когда есть интернет: 1 $ = " + fmt(state.rate) + " сум, 1 ₸ = " + (state.kzt || 26).toFixed(2).replace(".", ",") + " сум" + (state.rateDate ? " (на " + state.rateDate.split("-").reverse().join(".") + ")" : "") + ". Можно поправить вручную." }));
