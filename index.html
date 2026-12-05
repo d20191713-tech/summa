@@ -77,6 +77,9 @@ h2{font-family:var(--f-display);font-size:17px;font-weight:700;margin:0;letter-s
 
 /* input */
 .entry{display:flex;gap:8px}
+.entry .field{flex:1;min-width:0}
+#receiptBtn{flex:none;width:48px;padding:0;font-size:20px}
+.entry .btn.primary{flex:none;padding:12px 14px}
 .field{width:100%;min-width:0;background:var(--surface2);border:1px solid var(--line);border-radius:var(--r2);padding:12px 14px;font-size:16px;outline:none}
 .field:focus{border-color:var(--accent)}
 .field::placeholder{color:var(--faint)}
@@ -148,7 +151,7 @@ button.chip:active{border-color:var(--accent)}
 .sheet .acts{display:flex;gap:8px;margin-top:18px}
 .sheet .acts .btn{flex:1}
 .err{color:var(--bad);font-size:13px;margin-top:8px;min-height:1px}
-.toggle{display:grid;grid-template-columns:1fr 1fr;background:var(--surface2);border-radius:12px;padding:3px}
+.toggle{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;background:var(--surface2);border-radius:12px;padding:3px}
 .toggle button{padding:9px;border-radius:10px;font-weight:600;font-size:14px;color:var(--muted)}
 .toggle button[aria-pressed="true"]{background:var(--surface);color:var(--fg);box-shadow:var(--shadow)}
 @keyframes up{from{transform:translateY(24px);opacity:.6}to{transform:none;opacity:1}}
@@ -178,11 +181,13 @@ button.chip:active{border-color:var(--accent)}
     <div class="card stack">
       <form class="entry" id="entryForm" autocomplete="off">
         <input class="field" id="entry" placeholder="кофе 25, обед 40, +зарплата 7 млн" aria-label="Что купил и сколько" enterkeyhint="done">
+        <button class="btn ghost" type="button" id="receiptBtn" aria-label="Фото чека" title="Фото чека">📷</button>
         <button class="btn primary" type="submit">Добавить</button>
       </form>
+      <input type="file" id="receiptIn" accept="image/*" hidden>
       <div class="chips" id="preview"></div>
       <div class="chips" id="quick"></div>
-      <div class="hint">Число без «к» — тысячи: «кофе 25» = 25 000 сум. Можно «вчера обед 40», «steam $10». Доход — со знаком +.</div>
+      <div class="hint" id="entryHint">Число без «к» — тысячи: «кофе 25» = 25 000 сум. Можно «вчера обед 40», «steam $10». Доход — со знаком +.</div>
     </div>
     <div class="card">
       <div class="between"><h2>Последние записи</h2><button class="btn sm ghost" data-go="list">Все</button></div>
@@ -248,15 +253,27 @@ const monthTitle = ym => { const [y, m] = ym.split("-").map(Number); return MONT
 const shiftYm = (ym, k) => { const [y, m] = ym.split("-").map(Number); return ymOf(new Date(y, m - 1 + k, 1)); };
 const daysIn = ym => { const [y, m] = ym.split("-").map(Number); return new Date(y, m, 0).getDate(); };
 const fmt = n => Math.round(n).toLocaleString("ru-RU");
-const short = n => n >= 1e6 ? (n / 1e6).toFixed(2).replace(/\.?0+$/, "").replace(".", ",") + " млн" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(Math.round(n));
+const shortSum = n => n >= 1e6 ? (n / 1e6).toFixed(2).replace(/\.?0+$/, "").replace(".", ",") + " млн" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(Math.round(n));
 const usd = n => "$" + (Math.round(n * 100) / 100).toLocaleString("en-US");
 const tg = n => fmt(n) + " ₸";
-const orig = t => t.cur === "USD" ? usd(t.orig) : t.cur === "KZT" ? tg(t.orig) : fmt(t.amount);
-const inputOf = (x, uzs) => x.cur === "USD" ? "$" + x.orig : x.cur === "KZT" ? fmt(x.orig) + " тг" : fmt(uzs);
+const orig = t => t.cur === "USD" ? usd(t.orig) : t.cur === "KZT" ? tg(t.orig) : fmt(t.amount) + (mainCur() !== "UZS" ? " сум" : "");
+const inputOf = (x, uzs) => x.cur === "USD" ? "$" + x.orig : x.cur === "KZT" ? fmt(x.orig) + " тг" : fmt(uzs) + (mainCur() !== "UZS" || uzs < 1000 ? " сум" : "");
 const toUzs = x => x.cur === "USD" ? x.orig * state.rate : x.cur === "KZT" ? x.orig * (state.kzt || 26) : x.orig;
+/* the main currency (Настройки): what a bare number means and what totals are shown in; records keep their own */
+const mainCur = () => state.mainCur === "KZT" || state.mainCur === "USD" ? state.mainCur : "UZS";
+const conv = uzs => mainCur() === "USD" ? uzs / state.rate : mainCur() === "KZT" ? uzs / (state.kzt || 26) : uzs;
+const num = uzs => mainCur() === "USD" ? (Math.round(conv(uzs) * 100) / 100).toLocaleString("en-US") : fmt(conv(uzs));
+const money = uzs => mainCur() === "USD" ? usd(conv(uzs)) : mainCur() === "KZT" ? tg(conv(uzs)) : fmt(uzs);
+const unitWord = () => mainCur() === "USD" ? "$" : mainCur() === "KZT" ? "₸" : "сум";
+const short = uzs => { const c = mainCur(), v = conv(uzs);
+  if (c === "USD") return "$" + (v >= 1000 ? (v / 1000).toFixed(1).replace(/\.0$/, "") + "k" : Math.round(v));
+  return c === "KZT" ? shortSum(v) + " ₸" : shortSum(v); };
+const editVal = uzs => mainCur() === "USD" ? "$" + Math.round(conv(uzs) * 100) / 100 : mainCur() === "KZT" ? fmt(conv(uzs)) + " тг" : fmt(uzs);
+const sample = k => mainCur() === "USD" ? Math.max(1, Math.round(k / 12)) + " (это доллары)" : mainCur() === "KZT" ? fmt(k * 20) + " (это тенге)" : k + " (это " + fmt(k * 1000) + " сум)";
+const examples = () => mainCur() === "USD" ? ["кофе 3", "обед 10", "продукты 40", "+зарплата 1500"] : mainCur() === "KZT" ? ["кофе 1200", "обед 3500", "продукты 8000", "+зарплата 400000"] : ["кофе 25", "обед 45", "продукты 120", "+зарплата 7 млн"];
 
 /* ───────── state ───────── */
-const DEFAULTS = { rate: 12029, kzt: 26.4, rateDate: "", budgets: [], subs: [], incomes: [], debts: [], customExp: [], customInc: [], learned: {} };
+const DEFAULTS = { rate: 12029, kzt: 26.4, rateDate: "", mainCur: "UZS", budgets: [], subs: [], incomes: [], debts: [], customExp: [], customInc: [], learned: {} };
 let state = JSON.parse(JSON.stringify(DEFAULTS));
 let months = {};                    // "2026-12" -> [tx]
 const ui = { tab: "home", listYm: ymOf(new Date()), statYm: ymOf(new Date()) };
@@ -359,23 +376,23 @@ const expCats = () => [...new Set([...BASE_EXP, ...(state.customExp || []), "П�
 const incCats = () => [...new Set([...BASE_INC, ...(state.customInc || []), "Прочий доход"])];
 const isIncCat = c => incCats().includes(c);
 const DICT = {
-  "Продукты": ["продукт","кока","coca","колбас","сосиск","sprite","спрайт","напит","korzinka","корзинк","makro","макро","havas","хавас","magnum","магнум","baraka","bazar","базар","рынок","бозор","хлеб","нон","non","молок","сут","кефир","сыр","яйц","мяс","гушт","go'sht","курица","овощ","фрукт","картош","лук","помидор","огур","магазин","супермаркет","вода","сок","чипс","шоколад","сладост","конфет","печень","snickers","сникерс","кола","cola","pepsi","пепси","fanta","фанта","энергетик","flash","red bull","чай пачк","сахар","масло","рис","мука","макарон","barni","барни"],
-  "Кафе": ["кафе","cafe","кофе","coffee","капучино","латте","плов","ош ","osh","шаурм","лаваш","бургер","burger","kfc","кфс","evos","эвос","oqtepa","октепа","maxway","максвей","pizza","пицц","ресторан","обед","ужин","завтрак","чайхан","самса","сомса","донер","хот-дог","хотдог","суши","роллы","starbucks","фастфуд","fast food","manti","манты","лагман","шашлык","кабоб","kabob","мороженое","десерт"],
-  "Транспорт": ["такси","taxi","yandex go","яндекс","mytaxi","uklon","метро","автобус","маршрут","бензин","заправк","метан","пропан","газ машин","парковк","мойк","поезд","afrosiyob","самолёт","самолет","авиабилет","электричк","проезд","каршеринг","самокат"],
-  "Дом и связь": ["интернет","свет","электричеств","коммунал","газ за","за газ","вода за","аренд","квартир","связь","баланс телефон","мобильн","uzmobile","beeline","билайн","ucell","юселл","mobiuz","мобиуз","humans","uzonline","turon","мебель","посуд","бытов","ремонт","хозтовар","порошок","шампунь"],
-  "Подписки": ["spotify","спотифай","netflix","нетфликс","youtube","ютуб","apple","icloud","chatgpt","openai","claude","nitro","подписк","telegram premium","телеграм премиум","yandex plus","яндекс плюс","кинопоиск","okko","ivi","game pass","ps plus"],
-  "Игры": ["steam","стим","игр","донат","robux","робукс","uc ","pubg","valorant","playstation","xbox","epic games","genshin","brawl","гемы","скин","battle pass","батл пасс","minecraft","fortnite","standoff"],
-  "Здоровье": ["аптек","apteka","лекарств","таблетк","врач","доктор","стоматолог","зуб","анализ","витамин","клиник","больниц","массаж","спортзал","фитнес","зал "],
-  "Одежда": ["одежд","кроссовк","футболк","джинс","обувь","куртк","брюк","шорт","носк","худи","кофт","zara","adidas","nike","lc waikiki","defacto","shein"],
-  "Развлечения": ["кино","cinema","боулинг","клуб","концерт","парк","бильярд","кальян","караоке","квест","аттракцион","театр","музей","пейнтбол"],
-  "Техника": ["ssd","hdd","видеокарт","процессор","мышь","мышк","клавиатур","наушник","монитор","смартфон","айфон","iphone","samsung","xiaomi","зарядк","кабель","ноутбук","компьютер","флешк","роутер","колонк","микрофон","веб-камер","оперативк"],
-  "Подарки": ["подарок","подарк","цветы","букет","gift","открытк"],
-  "Образование": ["курс","книг","учеб","учёб","репетитор","udemy","coursera","школ","универ","контракт","тетрад","ручк","канцеляр"],
-  "Красота": ["барбер","стрижк","парикмахер","космет","маникюр","педикюр","салон","духи","парфюм","крем"],
-  "Зарплата": ["зарплат","зп","аванс","оклад","премия","maosh"],
-  "Подработка": ["подработ","фриланс","freelance","заказ","халтур"],
-  "Подарок": ["подарили","дали денег"],
-  "Прочий доход": ["кэшбэк","кешбек","cashback","вернули","возврат","продал"]
+  "Продукты": ["продукт","продуктов","гастроном","минимаркет","mini","market","супермаркет","магазин","дукон","do'kon","оптом","grocery","korzinka","корзинк","makro","макро","havas","хавас","magnum","магнум","baraka","bazar","базар","рынок","бозор","galmart","галмарт","anvar","анвар","ramstore","spar","спар","small","маркет","хлеб","хлебушк","батон","булк","булочк","лепешк","нон","non","лаваш пачк","молок","молоч","сут","кефир","йогурт","творог","сметан","ряженк","айран","сливк","сыр","сырок","масло","масл","маргарин","яйц","мяс","фарш","говядин","баранин","свинин","гушт","go'sht","курица","куриц","окорочк","филе","рыб","колбас","колбаск","сосиск","сардельк","пельмен","вареник","манты замороз","овощ","фрукт","картош","лук","помидор","томат","огур","морков","капуст","свекл","зелен","укроп","петрушк","чеснок","перец","баклажан","кабачк","банан","яблок","апельсин","мандарин","виноград","арбуз","дын","груш","лимон","киви","гранат","хурм","персик","абрикос","клубник","ягод","рис","греч","крупа","мука","макарон","спагетти","овсянк","хлопь","мюсли","сахар","соль ","специ","приправ","кетчуп","майонез","соус","уксус","чай ","чай пачк","кофе в зернах","молотый кофе","растворимый кофе","какао порошок","вода","минералк","сок","газировк","газвод","лимонад","кола","cola","кока","coca","pepsi","пепси","fanta","фанта","sprite","спрайт","напит","энергетик","flash","red bull","пиво","вино","слад","сладк","сладост","сладен","вкусняш","конфет","шоколад","шоколадк","печень","пряник","вафл","торт","тортик","пирожн","мороженк","пломбир","эскимо","кекс","зефир","мармелад","халва","нават","парварда","мед ","варень","джем","снек","снэк","чипс","сухарик","крекер","орех","семечк","попкорн","сухофрукт","изюм","курт","snickers","сникерс","twix","твикс","mars","марс","bounty","баунти","milka","милка","kinder","киндер","nestle","нестле","lays","лейс","pringles","принглс","жвачк","жевательн","bread","milk","water","snack","eggs"],
+  "Кафе": ["кафе","кафешк","cafe","кофейн","кофейк","кофе","coffee","капучино","латте","американо","эспрессо","раф ","мокко","чашка кофе","кофе с собой","ресторан","столов","буфет","чайхан","фастфуд","fast food","перекус","ланч","lunch","бизнес ланч","обед","ужин","завтрак","полдник","бар ","паб","pub","плов","ош ","osh","шорп","шурп","лагман","манты","manti","самса","сомса","самбус","чучвар","димлам","нарын","казан кабоб","шашлык","кабоб","kabob","бешбармак","баурсак","куырдак","шаурм","лаваш","донер","кебаб","kebab","бургер","burger","хот дог","хотдог","пицц","pizza","пиццер","суши","роллы","хинкал","хачапур","пельменн","суп ","kfc","кфс","evos","эвос","oqtepa","октепа","maxway","максвей","feed up","feedup","bellissimo","беллиссимо","dodo","додо","papa john","папа джонс","chopar","чопар","safia","сафия","les ailes","mcdonald","макдон","burger king","бургер кинг","starbucks","старбакс","доставка еды","express24","экспресс24","wolt","волт","glovo","глово","yandex eda","яндекс еда","uzum tezkor","chocofood","шокофуд","мороженое","десерт"],
+  "Транспорт": ["такси","taxi","yandex go","яндекс","яндекс такси","yandex taxi","mytaxi","uklon","indriver","индрайвер","индрайв","bolt","болт ","метро","автобус","маршрут","трамва","троллейбус","проезд","onay","онай","электричк","поезд","жд ","вокзал","afrosiyob","самолет","авиабилет","аэропорт","аэроэкспресс","бензин","заправк","лукойл","lukoil","метан","пропан","солярк","дизел","газ машин","парковк","мойк","автомойк","шиномонтаж","техосмотр","осаго","запчаст","автосервис","ремонт машин","штраф","каршеринг","самокат"],
+  "Дом и связь": ["интернет","wi fi","wifi","вайфай","свет","свет за","электричеств","электроэнерг","коммунал","коммуналк","квартплат","жкх","отоплен","водоснаб","газ за","за газ","вода за","мусор","домофон","лифт","аренд","квартир","связь","баланс телефон","пополнил телефон","пополнение телефон","мобильн","роуминг","симк","сим ","uzmobile","beeline","билайн","ucell","юселл","mobiuz","мобиуз","humans","uzonline","turon","uztelecom","узтелеком","kcell","кселл","tele2","теле2","altel","алтел","kazakhtelecom","казахтелеком","телевиден","кабельн тв","мебель","посуд","кастрюл","сковород","тарелк","кружк","бытов","ремонт","хозтовар","сантехник","электрик","инструмент","краск","обои","порошок","стирк","химчистк","шампунь","мыло","зубная паст","туалетн","салфетк","губк","моющ","чистящ","пакет","постельн","полотенц","подушк","одеял","штор","ковер","лампочк"],
+  "Подписки": ["подписк","подписочк","subscription","premium","премиум","spotify","спотифай","netflix","нетфликс","youtube","ютуб","apple","apple music","apple tv","icloud","google one","google play","yandex plus","яндекс плюс","yandex music","яндекс музык","кинопоиск","okko","ivi","boom","zvuk","chatgpt","openai","claude","gemini","copilot","midjourney","notion","figma","adobe","canva","dropbox","vpn","впн","nitro","telegram premium","телеграм премиум","game pass","ps plus","ea play","disney","hbo","prime video","amazon prime"],
+  "Игры": ["steam","стим","игр","игров","гейм","game","донат","robux","робукс","roblox","роблокс","uc ","pubg","valorant","playstation","xbox","epic games","genshin","brawl","гемы","скин","battle pass","батл пасс","minecraft","fortnite","standoff","dota","дота","cs2","csgo","counter strike","mobile legends","mlbb","free fire","фри фаер","warface","world of tanks","танки","gta","гта","cyberpunk","nintendo","компьютерный клуб","компклуб","киберклуб","кибер клуб","cyber club","игровой клуб"],
+  "Здоровье": ["аптек","аптечк","apteka","лекарств","таблетк","сироп","капли","мазь","бинт","пластыр","градусник","витамин","бады","омега","протеин","креатин","спортпит","парацетамол","ибупрофен","нурофен","цитрамон","анальгин","но шпа","антибиотик","врач","доктор","терапевт","педиатр","гинеколог","окулист","оптик","линз","стоматолог","зуб","анализ","узи","мрт","рентген","прививк","вакцин","клиник","больниц","поликлиник","медцентр","медицин","лечени","госпитал","травмпункт","массаж","спортзал","фитнес","зал ","тренажер","бассейн","йога","абонемент в зал","спорт"],
+  "Одежда": ["одежд","кроссовк","ботинк","туфл","сапог","кед","тапк","тапочк","обувь","футболк","рубашк","джинс","брюк","шорт","юбк","платье","платья","платьиц","пиджак","костюм","свитер","кофт","худи","толстовк","спортивк","куртк","пальто","шапк","шарф","перчатк","ремень","сумк","рюкзак","носк","белье","трусы","пижам","zara","adidas","nike","puma","reebok","new balance","uniqlo","koton","mango","bershka","lc waikiki","lcw","defacto","shein"],
+  "Развлечения": ["кино","кинотеатр","фильм","cinema","imax","боулинг","клуб","ночной клуб","концерт","фестивал","вечеринк","дискотек","стендап","stand up","парк","аквапарк","зоопарк","цирк","аттракцион","батут","картинг","тир ","пейнтбол","квест","караоке","бильярд","кальян","театр","музей","выставк","экскурс","отдых","отпуск","путешеств","тур ","гостиниц","отель","hotel","хостел","airbnb","booking","сауна","баня","бани","хамам","прокат"],
+  "Техника": ["техник","электроник","телефон","смартфон","айфон","iphone","samsung","xiaomi","redmi","ipad","планшет","macbook","ноутбук","компьютер","пк ","airpods","эйрподс","наушник","смарт час","монитор","телевизор","приставк","геймпад","джойстик","ssd","hdd","видеокарт","процессор","материнск","блок питания","кулер","оперативк","мышь","мышк","клавиатур","колонк","микрофон","веб камер","роутер","принтер","картридж","флешк","зарядк","кабель","чехол","защитное стекло","power bank","павербанк","батарейк","холодильник","стиральн","пылесос","микроволнов","электрочайник","фен","утюг","кондиционер","обогревател","вентилятор","mediapark","медиапарк","texnomart","технодом","technodom","sulpak","сулпак","alser"],
+  "Подарки": ["подарок","подарк","подарочн","сувенир","цветы","букет","gift","открытк","на день рождения","свадьб","на той","игрушк","воздушные шары"],
+  "Образование": ["курс","обучени","урок","занят","лекци","семинар","тренинг","вебинар","экзамен","ielts","toefl","sat ","duolingo","skillbox","stepik","английск","книг","учеб","учебник","методичк","репетитор","udemy","coursera","школ","универ","контракт","детсад","садик","кружок","секци","тетрад","ручк","канцеляр","распечатк","печать","ксерокс"],
+  "Красота": ["барбер","стрижк","парикмахер","космет","косметолог","маникюр","педикюр","салон","бров","ресниц","депиляц","эпиляц","спа ","spa ","макияж","тушь","помад","духи","парфюм","крем","сыворотк","лосьон","дезодорант","бритв","пена для бритья"],
+  "Зарплата": ["зарплат","зп","аванс","оклад","премия","maosh","получк","salary","оплата труда"],
+  "Подработка": ["подработ","фриланс","freelance","заказ","халтур","гонорар","чаевые"],
+  "Подарок": ["подарили","дали денег","дарили"],
+  "Прочий доход": ["кэшбэк","кешбек","cashback","вернули","возврат","продал","продали","продажа","проценты","дивиденд","депозит","компенсац","выигр"]
 };
 const norm = s => (s || "").toLowerCase().replace(/ё/g, "е").replace(/[^\p{L}\p{N}'\- ]/gu, " ").replace(/\s+/g, " ").trim();
 function guess(title){
@@ -383,14 +400,39 @@ function guess(title){
   const L = state.learned || {};
   if (L[t]) return [L[t], "запомнил"];
   for (const k in L) if (k.length >= 3 && (" " + t + " ").includes(" " + k + " ")) return [L[k], "запомнил"];
-  const p = " " + t + " ";
+  const p = " " + t.replace(/-/g, " ") + " ";
+  // 1) a word that starts like a keyword («сладенькое» ← «слад»); the longest keyword wins («яндекс еда» is a cafe, not a taxi)
+  let best = null, bestLen = 0;
   for (const cat in DICT) for (const kw of DICT[cat]){
     const k = kw.trimEnd(), trailing = kw.endsWith(" ");
-    if (p.indexOf(" " + k) < 0) continue;
+    if (k.length <= bestLen || p.indexOf(" " + k) < 0) continue;
     if (trailing && p.indexOf(" " + k + " ") < 0) continue;
-    return [cat, "словарь"];
+    best = cat; bestLen = k.length;
   }
-  return null;
+  if (best) return [best, "словарь"];
+  // 2) a typo: «шоколат», «таксы» — one wrong letter (two in long words), the first letter right
+  let bestD = 9; bestLen = 0;
+  for (const w of p.split(" ").filter(Boolean)){
+    if (w.length < 4) continue;
+    for (const cat in DICT) for (const kw of DICT[cat]){
+      if (kw.length < 5 || kw.includes(" ") || kw[0] !== w[0]) continue;
+      const allow = kw.length >= 8 ? 2 : 1;
+      let d = 9;
+      for (let n = kw.length - 1; n <= kw.length + 1; n++) if (n >= 4 && n <= w.length) d = Math.min(d, typos(w.slice(0, n), kw));
+      if (d > allow || d > bestD || (d === bestD && kw.length <= bestLen)) continue;
+      best = cat; bestD = d; bestLen = kw.length;
+    }
+  }
+  return best ? [best, "похоже"] : null;
+}
+function typos(a, b){
+  const d = []; for (let i = 0; i <= a.length; i++){ d[i] = [i]; } for (let j = 0; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++){
+    const c = a[i - 1] === b[j - 1] ? 0 : 1;
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + c);
+    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+  }
+  return d[a.length][b.length];
 }
 function learn(title, cat){ const t = norm(title); if (t){ state.learned = state.learned || {}; state.learned[t] = cat; } }
 const AMOUNT = /(\$\s*)?(\d{1,3}(?:[  ]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)\s*(тенге|теңге|тг|₸|kzt|тысяч[аи]?|тыс\.?|млн|mln|к|k|т(?![а-яё])|м(?![а-яё])|m(?![a-z])|\$|usd|долл[а-я]*|сум[а-я]*|sum|so'm|сўм)?/gi;
@@ -405,14 +447,13 @@ function parseOne(part){
   const unit = (best[3] || "").toLowerCase();
   const isUsd = !!best[1] || unit === "$" || unit === "usd" || unit.startsWith("долл");
   const isKzt = unit === "тенге" || unit === "теңге" || unit === "тг" || unit === "₸" || unit === "kzt";
-  if (isUsd){ p.cur = "USD"; p.orig = v; p.amount = v * state.rate; }
-  else if (isKzt){ p.cur = "KZT"; p.orig = v; p.amount = Math.round(v * (state.kzt || 26)); }
+  const isSum = unit.startsWith("сум") || unit === "sum" || unit === "so'm" || unit === "сўм";
+  let mult = unit.startsWith("тыс") || unit === "к" || unit === "k" || unit === "т" ? 1000 : unit === "млн" || unit === "mln" || unit === "м" || unit === "m" ? 1e6 : 1;
+  const cur = isUsd ? "USD" : isKzt ? "KZT" : isSum ? "UZS" : mainCur();
+  if (cur === "USD"){ p.cur = "USD"; p.orig = Math.round(v * mult * 100) / 100; p.amount = p.orig * state.rate; }
+  else if (cur === "KZT"){ p.cur = "KZT"; p.orig = Math.round(v * mult * 100) / 100; p.amount = Math.round(p.orig * (state.kzt || 26)); }
   else {
-    let mult;
-    if (unit.startsWith("тыс") || unit === "к" || unit === "k" || unit === "т") mult = 1000;
-    else if (unit === "млн" || unit === "mln" || unit === "м" || unit === "m") mult = 1e6;
-    else if (unit.startsWith("сум") || unit === "sum" || unit === "so'm" || unit === "сўм") mult = 1;
-    else mult = v < 1000 ? 1000 : 1;
+    if (mult === 1 && !isSum && v < 1000) mult = 1000;          // «кофе 25» = 25 000 сум
     p.amount = Math.round(v * mult); p.orig = p.amount;
   }
   let title = (s.slice(0, best.index) + " " + s.slice(best.index + best[0].length)).replace(/\s+/g, " ").trim().replace(/^[\s\-—:.]+|[\s\-—:.]+$/g, "");
@@ -505,7 +546,7 @@ function toggle(host, label, items, index, onPick){
 /* ───────── home ───────── */
 function commit(){
   const inp = $("entry"); const items = parse(inp.value);
-  if (!items.length){ if (inp.value.trim()) toast("Не нашёл сумму. Пример: кофе 25"); return; }
+  if (!items.length){ if (inp.value.trim()) toast("Не нашёл сумму. Пример: " + examples()[0]); return; }
   const now = new Date(); const added = [];
   for (const p of items){
     const d = p.yesterday ? new Date(now.getTime() - 864e5) : now;
@@ -525,7 +566,7 @@ function limitWarning(added){
     const after = monthTx(ym).filter(t => !t.income && t.cat === c).reduce((a, t) => a + t.amount, 0);
     const before = after - added.filter(t => !t.income && t.cat === c).reduce((a, t) => a + t.amount, 0);
     const f0 = before / b.limit, f1 = after / b.limit;
-    if (f1 > 1 && f0 <= 1) msgs.push("лимит «" + c + "» превышен на " + fmt(after - b.limit));
+    if (f1 > 1 && f0 <= 1) msgs.push("лимит «" + c + "» превышен на " + money(after - b.limit));
     else if (f1 >= .8 && f0 < .8) msgs.push("«" + c + "»: " + Math.round(f1 * 100) + "% лимита");
   }
   return msgs.join("; ");
@@ -548,7 +589,7 @@ function renderQuick(){
   if (!top.length){
     // first visit: examples to tap, clearly marked as examples
     box.append(h("span", { class: "tiny muted", text: "Например:" }));
-    ["кофе 25", "обед 45", "продукты 120", "+зарплата 7 млн"].forEach(ex => box.append(h("button", { class: "chip", type: "button", text: ex, onclick: () => fill(ex) })));
+    examples().forEach(ex => box.append(h("button", { class: "chip", type: "button", text: ex, onclick: () => fill(ex) })));
     return;
   }
   box.append(h("span", { class: "tiny muted", text: "Часто:" }));
@@ -557,6 +598,8 @@ function renderQuick(){
     const recent = g.sort((a, b) => b.t - a.t).slice(0, 5); const last = recent[0];
     let amt;
     if (last.cur === "USD") amt = "$" + last.orig;
+    else if (last.cur === "KZT") amt = fmt(last.orig) + " тг";
+    else if (mainCur() !== "UZS") amt = fmt(last.amount) + " сум";
     else { const s = recent.map(t => t.amount).sort((a, b) => a - b); let typ = Math.round(s[Math.floor(s.length / 2)] / 1000) * 1000 || last.amount;
       amt = typ >= 1e6 ? String(+(typ / 1e6).toFixed(2)) + " млн" : typ % 1000 === 0 ? String(typ / 1000) : typ + " сум"; }
     const text = last.title + " " + amt;
@@ -606,11 +649,11 @@ function renderHero(){
   const limitedSpent = tx.filter(t => !t.income && state.budgets.some(b => b.cat === t.cat)).reduce((a, t) => a + t.amount, 0);
   const box = $("hero"); box.replaceChildren();
   box.append(h("div", { class: "lbl", text: "Потрачено · " + MONTHS[now.getMonth()].toLowerCase() }));
-  box.append(h("div", { class: "big num" }, fmt(spent), h("small", { text: "сум" })));
+  box.append(h("div", { class: "big num" }, num(spent), h("small", { text: unitWord() })));
   let line;
   if (got + exp <= 0) line = h("div", { class: "small muted", style: "margin-top:6px" }, "Впиши доход во вкладке «Планы» — здесь появится, сколько можно тратить в день.");
   else if (perDay <= 0) line = h("div", { class: "small bad", style: "margin-top:6px", text: "Расходы больше доходов — до конца месяца лучше притормозить." });
-  else line = h("div", { class: "small", style: "margin-top:6px" }, "Можно тратить ", h("b", { class: "num", text: fmt(perDay) }), " в день · осталось " + left + " дн.");
+  else line = h("div", { class: "small", style: "margin-top:6px" }, "Можно тратить ", h("b", { class: "num", text: money(perDay) }), " в день · осталось " + left + " дн.");
   box.append(line);
   if (budget > 0){
     const f = limitedSpent / budget;
@@ -654,7 +697,7 @@ function renderList(){
   if (q){
     const all = allTx().filter(t => t.title.toLowerCase().includes(q) || (t.cat || "").toLowerCase().includes(q));
     const se = all.filter(t => !t.income).reduce((a, t) => a + t.amount, 0);
-    box.append(h("div", { class: "small muted", style: "padding:2px 2px 6px", text: "Найдено: " + all.length + (se ? " · расходы " + fmt(se) : "") }));
+    box.append(h("div", { class: "small muted", style: "padding:2px 2px 6px", text: "Найдено: " + all.length + (se ? " · расходы " + money(se) : "") }));
     list = all.sort((a, b) => b.t - a.t).slice(0, 300);
   } else list = monthTx(ui.listYm).slice().sort((a, b) => b.t - a.t);
   if (!list.length){ box.append(h("div", { class: "empty", text: q ? "Ничего не нашлось." : "За этот месяц записей нет." })); return; }
@@ -665,7 +708,7 @@ function renderList(){
       cur = k;
       const sum = list.filter(x => !x.income && dayKey(new Date(x.t)) === k).reduce((a, x) => a + x.amount, 0);
       const head = k === todayStr() ? "Сегодня" : k === dayKey(new Date(Date.now() - 864e5)) ? "Вчера" : dayTitle(d) + (d.getFullYear() !== new Date().getFullYear() ? " " + d.getFullYear() : "");
-      box.append(h("div", { class: "dayhead" }, h("span", { text: head }), h("span", { class: "num", text: sum ? fmt(sum) : "" })));
+      box.append(h("div", { class: "dayhead" }, h("span", { text: head }), h("span", { class: "num", text: sum ? money(sum) : "" })));
     }
     box.append(txRow(t, map));
   }
@@ -681,7 +724,7 @@ function editTx(t){
     cat = picker(body, "Категория", t.income ? incCats() : expCats(), t.cat);
   }, () => {
     if (!title.value.trim()) return "Напиши название.";
-    const p = parseAmount(amount.value); if (!p) return "Не понял сумму. Пример: 25 (это 25 000 сум) или $10.";
+    const p = parseAmount(amount.value); if (!p) return "Не понял сумму. Пример: " + sample(25) + " или $10.";
     const nt = new Date(when.value); if (isNaN(nt)) return "Укажи дату.";
     const rate = (t.cur === p.cur && t.orig > 0 && t.cur !== "UZS") ? t.amount / t.orig : (p.cur === "KZT" ? (state.kzt || 26) : state.rate);
     const oldYm = ymOf(new Date(t.t));
@@ -709,7 +752,7 @@ function renderStats(){
   if (inc > 0 && saved > 0) facts.push("Сохранено " + Math.round(saved / inc * 100) + "% дохода.");
   if (pSpent > 0){ const dd = (spent - pSpent) / pSpent * 100; facts.push("Расходы " + (dd >= 0 ? "выше" : "ниже") + " прошлого месяца на " + Math.abs(Math.round(dd)) + "%."); }
   const big = tx.filter(t => !t.income).sort((a, b) => b.amount - a.amount)[0];
-  if (big) facts.push("Самая крупная трата: " + big.title + " — " + fmt(big.amount) + ".");
+  if (big) facts.push("Самая крупная трата: " + big.title + " — " + money(big.amount) + ".");
   if (facts.length) tot.append(h("div", { class: "small muted", style: "margin-top:12px;display:flex;flex-direction:column;gap:4px" }, facts.map(f => h("span", { text: f }))));
 
   // days chart, drawn to one scale
@@ -726,7 +769,7 @@ function renderStats(){
   if (!order.length) cats.append(h("div", { class: "empty", text: "За этот месяц трат нет." }));
   order.forEach(c => cats.append(h("div", { class: "cat" },
     h("span", { class: "row" }, h("i", { style: "width:8px;height:8px;border-radius:2px;background:" + catColor(c, map) }), c),
-    h("span", { class: "num small" }, fmt(sums[c]) + " ", h("span", { class: "faint", text: Math.round(sums[c] / spent * 100) + "%" })),
+    h("span", { class: "num small" }, money(sums[c]) + " ", h("span", { class: "faint", text: Math.round(sums[c] / spent * 100) + "%" })),
     h("span", { class: "bar" }, h("i", { style: "width:" + (sums[c] / sums[order[0]] * 100) + "%;background:" + catColor(c, map) })))));
 
   // limits (always for the current month)
@@ -744,9 +787,9 @@ function limitForm(b){
   let cat, amount;
   sheet(b ? "Лимит: " + b.cat : "Новый лимит", body => {
     cat = picker(body, "Категория", expCats(), b ? b.cat : "Кафе");
-    amount = field(body, "Сколько в месяц", b ? fmt(b.limit) : "", "например 500 или 2.5 млн", { inputmode: "decimal" });
+    amount = field(body, "Сколько в месяц", b ? editVal(b.limit) : "", mainCur() === "UZS" ? "например 500 или 2.5 млн" : mainCur() === "KZT" ? "например 100 000" : "например 200", { inputmode: "decimal" });
   }, () => {
-    const p = parseAmount(amount.value); if (!p) return "Напиши сумму, например 500 (это 500 000 сум).";
+    const p = parseAmount(amount.value); if (!p) return "Напиши сумму, например " + sample(500) + ".";
     const ex = state.budgets.find(x => x.cat === cat.value);
     if (ex && ex !== b) return "Для этой категории лимит уже есть.";
     if (!b){ b = { cat: "", limit: 0 }; state.budgets.push(b); }
@@ -760,7 +803,7 @@ function renderPlans(){
   const got = monthTx(curYm()).filter(t => t.income).reduce((a, t) => a + t.amount, 0), plan = plannedIncome();
   if (!state.incomes.length && !got) inc.append(h("div", { class: "empty", text: "Впиши, сколько зарабатываешь: например «Зарплата, 7 млн, 5-го». В день выплаты Summa спросит, пришла ли она." }));
   else {
-    inc.append(h("div", { style: "padding:8px 0 4px" }, h("div", { class: "between" }, h("b", { class: "num " + (got ? "good" : "muted"), style: "font-family:var(--f-display);font-size:20px", text: (got ? "+" : "") + fmt(got) + " сум" }), h("span", { class: "tiny muted", text: plan ? "из " + short(plan) + " в месяц" : "в этом месяце" })),
+    inc.append(h("div", { style: "padding:8px 0 4px" }, h("div", { class: "between" }, h("b", { class: "num " + (got ? "good" : "muted"), style: "font-family:var(--f-display);font-size:20px", text: (got ? "+" : "") + money(got) + (mainCur() === "UZS" ? " сум" : "") }), h("span", { class: "tiny muted", text: plan ? "из " + short(plan) + " в месяц" : "в этом месяце" })),
       plan ? h("div", { class: "meter" }, h("i", { class: "good", style: "width:" + Math.min(100, got / plan * 100) + "%" })) : null));
     state.incomes.forEach(i => {
       const due = isDue(i.day, i.lastGot), gotM = i.lastGot === curYm();
@@ -827,7 +870,7 @@ function subForm(s){
     body.append(h("p", { class: "hint", text: "В день оплаты на главной появится вопрос «Оплатил?». Трата запишется только после «Да»." }));
   }, () => {
     if (!name.value.trim()) return "Напиши название.";
-    const p = parseAmount(amount.value); if (!p) return "Напиши сумму: 120 (это 120 000 сум) или $5.99.";
+    const p = parseAmount(amount.value); if (!p) return "Напиши сумму: " + sample(120) + " или $5.99.";
     const d = +day.value; if (!(d >= 1 && d <= 31)) return "День месяца от 1 до 31.";
     const r = +remind.value; if (!(r >= 0 && r <= 10)) return "От 0 до 10 дней.";
     if (!s){ s = { id: uid8(), lastPaid: d < new Date().getDate() ? curYm() : null }; state.subs.push(s); }
@@ -846,7 +889,7 @@ function debtForm(d){
       onclick: () => { d.closed = true; save("state"); document.querySelector(".scrim").remove(); toast("Долг закрыт: " + d.person, () => { d.closed = false; save("state"); }); render(); } }));
   }, () => {
     if (!person.value.trim()) return "Напиши, кто.";
-    const p = parseAmount(amount.value); if (!p) return "Напиши сумму: 500 (это 500 000 сум) или $100.";
+    const p = parseAmount(amount.value); if (!p) return "Напиши сумму: " + sample(500) + " или $100.";
     if (!d){ d = { id: uid8(), created: Date.now() }; state.debts.push(d); }
     Object.assign(d, { person: person.value.trim(), orig: p.orig, cur: p.cur, iOwe, due: due.value || null, note: note.value.trim() }); save("state"); return null;
   }, d ? { onDelete: () => { state.debts = state.debts.filter(x => x !== d); save("state"); }, noFocus: true } : null);
@@ -1073,6 +1116,106 @@ function ghForm(){
   }, gh.on ? null : { saveText: "Подключить", noFocus: true });
 }
 
+/* ───────── receipt photo: Gemini reads the items (the key lives only on this phone, never in sync) ───────── */
+const geminiKey = () => { try { return localStorage.getItem("summa.gemini") || ""; } catch (e) { return ""; } };
+function setGeminiKey(k){ try { if (k) localStorage.setItem("summa.gemini", k); else localStorage.removeItem("summa.gemini"); } catch (e) {} }
+function keyForm(then){
+  let key;
+  sheet("Ключ Gemini для чеков", body => {
+    body.append(h("p", { class: "small muted", text: "Фото чека читает Gemini от Google. Нужен ключ — тот же, что в Summa на компьютере (Настройки → Ключ Gemini), или новый: aistudio.google.com → Get API key. Бесплатно." }));
+    key = field(body, "Ключ", "", geminiKey() ? "ключ сохранён — вставь новый, чтобы заменить" : "вставь ключ одной строкой", { type: "password", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
+    body.append(h("p", { class: "hint", text: "Ключ хранится только на этом телефоне: в синхронизацию и на claude.ai он не уходит." }));
+  }, () => {
+    const k = key.value.trim();
+    if (!k && geminiKey()) return null;
+    if (k.length < 20 || /\s/.test(k)) return "Похоже, ключ скопирован не полностью.";
+    setGeminiKey(k); toast("Ключ сохранён");
+    if (then) setTimeout(then, 50);
+    return null;
+  }, { saveText: "Сохранить", onDelete: geminiKey() ? () => { setGeminiKey(""); toast("Ключ удалён"); } : null, deleteText: "Удалить ключ" });
+}
+/* a phone photo is 3–12 MB: shrink it to ~1600 px JPEG before sending */
+function shrinkImage(file){
+  return new Promise((ok, fail) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement("canvas"); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+      c.getContext("2d").drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+      ok(c.toDataURL("image/jpeg", 0.85).split(",")[1]);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); fail(new Error("Не получилось открыть фото.")); };
+    img.src = url;
+  });
+}
+async function readReceipt(b64){
+  const main = mainCur();
+  const prompt = "На фото чек из магазина или кафе (скорее всего " + (main === "KZT" ? "Казахстан, суммы в тенге" : main === "USD" ? "суммы в долларах" : "Узбекистан, суммы в сумах") + "). " +
+    "Верни JSON-массив покупок: [{\"title\": \"название по-русски коротко\", \"amount\": число как в чеке, \"currency\": \"UZS\", \"KZT\" или \"USD\" — валюта чека, \"category\": одна из: " +
+    expCats().join(", ") + "}]. Если позиций очень много, объедини мелкие в одну строку по категории. Если это не чек, верни [].";
+  const body = JSON.stringify({ contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: "image/jpeg", data: b64 } }] }], generationConfig: { responseMimeType: "application/json", temperature: 0.1 } });
+  let lastErr = "";
+  for (const model of ["gemini-flash-latest", "gemini-flash-lite-latest"]){
+    let r;
+    try { r = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent", { method: "POST", headers: { "Content-Type": "application/json", "x-goog-api-key": geminiKey() }, body }); }
+    catch (e) { throw new Error("Нет интернета — чек не отправился."); }
+    if (r.status === 400 || r.status === 401 || r.status === 403){ const t = await r.text(); if (/API_KEY|API key|PERMISSION/i.test(t)) throw new Error("Gemini не принял ключ — проверь его в настройках."); lastErr = "Gemini ответил ошибкой " + r.status + "."; continue; }
+    if (!r.ok){ lastErr = r.status === 429 ? "Gemini сейчас перегружен или лимит на сегодня исчерпан — попробуй позже." : "Gemini ответил ошибкой " + r.status + "."; continue; }
+    const j = await r.json();
+    const text = (((j.candidates || [])[0] || {}).content || { parts: [] }).parts.map(x => x.text || "").join("");
+    let arr; try { arr = JSON.parse(text.replace(/^```(?:json)?|```$/g, "").trim()); } catch (e) { lastErr = "Не получилось разобрать ответ Gemini."; continue; }
+    if (!Array.isArray(arr)) arr = [];
+    return arr.map(o => {
+      const amount = parseFloat(String(o.amount).replace(/[\s ]/g, "").replace(",", "."));
+      if (!(amount > 0)) return null;
+      let cur = String(o.currency || main).toUpperCase(); if (!["UZS", "KZT", "USD"].includes(cur)) cur = main;
+      let cat = String(o.category || ""); if (!expCats().includes(cat)){ const g = guess(o.title || ""); cat = g && !isIncCat(g[0]) ? g[0] : "Прочее"; }
+      const title = String(o.title || "Покупка").trim() || "Покупка";
+      return cur === "UZS" ? { title, cat, cur, orig: Math.round(amount), amount: Math.round(amount) }
+        : { title, cat, cur, orig: Math.round(amount * 100) / 100, amount: Math.round(amount * (cur === "USD" ? state.rate : (state.kzt || 26))) };
+    }).filter(Boolean);
+  }
+  throw new Error(lastErr || "Gemini не ответил.");
+}
+async function receiptFrom(file){
+  if (!file) return;
+  if (!geminiKey()){ keyForm(() => receiptFrom(file)); return; }
+  const btn = $("receiptBtn"); btn.disabled = true; btn.textContent = "⏳";
+  toast("Читаю чек…");
+  let items;
+  try { items = await readReceipt(await shrinkImage(file)); }
+  catch (e) { toast(e.message || "Не получилось прочитать чек."); return; }
+  finally { btn.disabled = false; btn.textContent = "📷"; }
+  if (!items.length){ toast("На фото не нашлось покупок. Сфоткай чек ровнее и целиком."); return; }
+  receiptSheet(items);
+}
+function receiptSheet(items){
+  const rows = items.map(it => Object.assign({ on: true }, it));
+  sheet("Чек: " + rows.length + " " + (rows.length % 10 === 1 && rows.length % 100 !== 11 ? "позиция" : rows.length % 10 >= 2 && rows.length % 10 <= 4 && (rows.length % 100 < 10 || rows.length % 100 >= 20) ? "позиции" : "позиций"), body => {
+    const total = h("p", { class: "small", style: "margin:0 0 6px" });
+    const paint = () => { const on = rows.filter(r => r.on); total.textContent = "Итого: " + money(on.reduce((a, r) => a + r.amount, 0)) + (mainCur() === "UZS" ? " сум" : "") + " · отмечено " + on.length + " из " + rows.length + ". Проверь и поправь, если Gemini ошибся."; };
+    body.append(total);
+    rows.forEach(r => {
+      const box = h("input", { type: "checkbox", checked: r.on, style: "width:20px;height:20px;flex:none", onchange: () => { r.on = box.checked; paint(); } });
+      const name = h("input", { class: "field", value: r.title, "aria-label": "Название", style: "flex:1;min-width:0", oninput: () => r.title = name.value });
+      const amt = h("input", { class: "field", value: inputOf(r, r.amount), "aria-label": "Сумма", inputmode: "decimal", style: "width:118px;flex:none", onchange: () => { const p = parseAmount(amt.value); if (p){ r.cur = p.cur; r.orig = p.orig; r.amount = p.amount; paint(); } else amt.value = inputOf(r, r.amount); } });
+      const cat = h("select", { class: "field", "aria-label": "Категория", style: "margin-top:6px", onchange: () => r.cat = cat.value }, expCats().map(c => h("option", { value: c, selected: c === r.cat, text: c })));
+      body.append(h("div", { style: "padding:10px 0;border-bottom:1px solid var(--line)" }, h("div", { class: "row", style: "align-items:center;gap:8px" }, box, name, amt), cat));
+    });
+    paint();
+  }, () => {
+    const on = rows.filter(r => r.on && r.title.trim());
+    if (!on.length) return "Отметь хотя бы одну покупку.";
+    const now = Date.now();
+    const added = on.map(r => addTx({ id: uid8(), t: now, title: r.title.trim(), cat: r.cat, amount: r.amount, orig: r.orig, cur: r.cur, income: false, src: "чек" }));
+    on.forEach(r => learn(r.title, r.cat));
+    save("state");
+    const warn = limitWarning(added);
+    toast("Из чека записано: " + added.length + (warn ? " · ⚠ " + warn : ""), () => added.forEach(removeTx));
+    return null;
+  }, { saveText: "Записать", noFocus: true });
+}
+
 /* ───────── settings: rate, own categories, CSV in/out ───────── */
 function settings(){
   sheet("Настройки", (body, close) => {
@@ -1081,6 +1224,16 @@ function settings(){
       : "Сейчас записи хранятся только в этом браузере.";
     body.append(h("p", { class: "small muted", text: gh.on && mode !== "cloud" ? "Записи синхронизируются через твой GitHub с компьютером и другими устройствами" + (gh.last ? " (последний раз " + gh.last + ")" : "") + "." : where }));
     if (mode !== "cloud") body.append(h("button", { class: "add", type: "button", style: "margin:4px 0 10px", text: gh.on ? "Синхронизация: включена" : "Синхронизация с компьютером и другими устройствами", onclick: () => { close(); ghForm(); } }));
+    const curs = ["UZS", "KZT", "USD"];
+    const curHint = h("p", { class: "hint" });
+    const showCurHint = () => { const a = parseOne("кафе " + (mainCur() === "UZS" ? "50" : mainCur() === "KZT" ? "2500" : "4")), b = parseOne("кафе 3570");
+      curHint.textContent = "«кафе " + (mainCur() === "UZS" ? "50" : mainCur() === "KZT" ? "2500" : "4") + "» → " + (a.cur === "UZS" ? fmt(a.amount) + " сум" : orig(a)) + " · «кафе 3570» → " + (b.cur === "UZS" ? fmt(b.amount) + " сум" : orig(b)) +
+        ". Другую валюту пиши со значком: $10, 5000 тг, 50 000 сум — пересчитаю по курсу ЦБ. Итоги показываются в основной валюте; записанные траты не меняются."; };
+    toggle(body, "Основная валюта", ["Сум", "Тенге", "Доллар"], curs.indexOf(mainCur()), i => { state.mainCur = curs[i]; save("state"); showCurHint(); render(); toast("Основная валюта: " + ["сум", "тенге", "доллар"][i]); });
+    showCurHint(); body.append(curHint);
+    body.append(h("label", { text: "Фото чеков" }));
+    body.append(h("div", { class: "row", style: "align-items:center;gap:10px" }, h("span", { class: "small grow", text: geminiKey() ? "Ключ Gemini сохранён на этом телефоне." : "Чтобы Summa читала чеки с фото, нужен ключ Gemini." }),
+      h("button", { class: "btn ghost sm", type: "button", text: geminiKey() ? "Сменить ключ" : "Добавить ключ", onclick: () => { close(); keyForm(); } })));
     const rate = field(body, "Курс доллара, сум за $1", fmt(state.rate), "например 12 029", { inputmode: "decimal" });
     rate.addEventListener("change", () => { const v = parseFloat(rate.value.replace(/[\s ]/g, "").replace(",", ".")); if (v > 100){ state.rate = v; save("state"); toast("Курс сохранён"); } });
     body.append(h("p", { class: "hint", text: "Курс ЦБ Узбекистана обновляется сам, когда есть интернет: 1 $ = " + fmt(state.rate) + " сум, 1 ₸ = " + (state.kzt || 26).toFixed(2).replace(".", ",") + " сум" + (state.rateDate ? " (на " + state.rateDate.split("-").reverse().join(".") + ")" : "") + ". Можно поправить вручную." }));
@@ -1159,6 +1312,8 @@ async function exportCsv(){
 function render(){
   const now = new Date();
   $("subtitle").textContent = "Деньги · " + dayTitle(now);
+  $("entry").placeholder = examples().slice(0, 2).join(", ") + ", " + examples()[3];
+  $("entryHint").textContent = (mainCur() === "USD" ? "Число — в долларах: «кафе 4» = $4." : mainCur() === "KZT" ? "Число — в тенге: «кафе 2500» = 2 500 ₸, «5к» = 5 000 ₸." : "Число без «к» — тысячи: «кофе 25» = 25 000 сум.") + " Другая валюта — со значком: $10, 5000 тг, 50 000 сум. Можно «вчера обед 40». Доход — со знаком +. 📷 — фото чека.";
   if (ui.tab === "home"){ renderAsks(); renderHero(); renderQuick(); renderRecent(); }
   if (ui.tab === "list") renderList();
   if (ui.tab === "stats") renderStats();
@@ -1173,6 +1328,8 @@ function go(tab){
 document.querySelectorAll(".tabs button").forEach(b => b.addEventListener("click", () => go(b.dataset.tab)));
 document.querySelectorAll("[data-go]").forEach(b => b.addEventListener("click", () => go(b.dataset.go)));
 $("entryForm").addEventListener("submit", e => { e.preventDefault(); commit(); });
+$("receiptBtn").addEventListener("click", () => { if (!geminiKey()) keyForm(() => toast("Готово — теперь нажми 📷 и сфоткай чек")); else $("receiptIn").click(); });   // the picker opens only straight from a tap (iPhone)
+$("receiptIn").addEventListener("change", () => { const f = $("receiptIn").files[0]; $("receiptIn").value = ""; receiptFrom(f); });
 $("entry").addEventListener("input", renderPreview);
 $("search").addEventListener("input", renderList);
 $("btnSettings").addEventListener("click", settings);
